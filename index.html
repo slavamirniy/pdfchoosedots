@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ручная обрезка</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; }
+      header { padding: 12px 14px; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+      header h1 { margin: 0; font-size: 14px; font-weight: 600; }
+      header button { padding: 10px 12px; border: 1px solid rgba(128,128,128,.35); border-radius: 10px; background: transparent; }
+      .wrap { padding: 0 10px 14px; }
+      .stage { position: relative; width: 100%; max-width: 980px; margin: 0 auto; }
+      img { width: 100%; height: auto; display: block; user-select: none; -webkit-user-drag: none; }
+      canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; touch-action: none; }
+      .hint { font-size: 12px; opacity: .75; padding: 10px 4px 0; max-width: 980px; margin: 0 auto; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Перетащи 4 точки по углам документа</h1>
+      <button id="btnSend" type="button">Готово</button>
+    </header>
+    <div class="wrap">
+      <div class="stage">
+        <img id="img" alt="document" />
+        <canvas id="cv"></canvas>
+      </div>
+      <div class="hint">Подсказка: точки можно двигать пальцем. Когда готово — нажми «Готово».</div>
+    </div>
+
+    <script>
+      const tg = window.Telegram?.WebApp;
+      if (tg) {
+        tg.ready();
+        try { tg.expand(); } catch {}
+      }
+
+      const params = new URLSearchParams(location.search);
+      const pageId = params.get('pid') || '';
+      const imgUrl = params.get('img') || '';
+      const encodedPts = params.get('p');
+
+      const img = document.getElementById('img');
+      const canvas = document.getElementById('cv');
+      const ctx = canvas.getContext('2d');
+      const btnSend = document.getElementById('btnSend');
+
+      if (!imgUrl || !pageId) {
+        document.body.innerHTML = '<div style="padding:16px">❌ Не хватает параметров (pid/img)</div>';
+        throw new Error('Missing pid/img');
+      }
+
+      img.src = imgUrl;
+
+      let naturalW = 0;
+      let naturalH = 0;
+      /** points in NATURAL (image) coordinates */
+      let pts = [
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+        { x: 0, y: 0 },
+      ];
+      let dragIdx = -1;
+
+      function parsePts(str) {
+        const parts = str.split(',').map(s => Number(s.trim()));
+        if (parts.length !== 8 || parts.some(n => !Number.isFinite(n))) return null;
+        return [
+          { x: parts[0], y: parts[1] },
+          { x: parts[2], y: parts[3] },
+          { x: parts[4], y: parts[5] },
+          { x: parts[6], y: parts[7] },
+        ];
+      }
+
+      function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+      function layout() {
+        const rect = img.getBoundingClientRect();
+        canvas.width = Math.max(1, Math.round(rect.width * devicePixelRatio));
+        canvas.height = Math.max(1, Math.round(rect.height * devicePixelRatio));
+        draw();
+      }
+
+      function toScreen(p) {
+        const rect = img.getBoundingClientRect();
+        const sx = (p.x / naturalW) * rect.width;
+        const sy = (p.y / naturalH) * rect.height;
+        return { x: sx, y: sy };
+      }
+
+      function fromScreen(sx, sy) {
+        const rect = img.getBoundingClientRect();
+        const x = (sx / rect.width) * naturalW;
+        const y = (sy / rect.height) * naturalH;
+        return {
+          x: clamp(x, 0, naturalW),
+          y: clamp(y, 0, naturalH),
+        };
+      }
+
+      function nearestPointIdx(sx, sy) {
+        const rect = img.getBoundingClientRect();
+        const r = 22; // px
+        let best = -1;
+        let bestD = Infinity;
+        for (let i = 0; i < 4; i++) {
+          const sp = toScreen(pts[i]);
+          const dx = sp.x - sx;
+          const dy = sp.y - sy;
+          const d = Math.hypot(dx, dy);
+          if (d < r && d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+        return best;
+      }
+
+      function draw() {
+        if (!ctx || !naturalW || !naturalH) return;
+        const rect = img.getBoundingClientRect();
+        ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+        ctx.clearRect(0, 0, rect.width, rect.height);
+
+        const sp = pts.map(toScreen);
+
+        // polygon fill
+        ctx.beginPath();
+        ctx.moveTo(sp[0].x, sp[0].y);
+        for (let i = 1; i < 4; i++) ctx.lineTo(sp[i].x, sp[i].y);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(120, 120, 120, 0.25)';
+        ctx.fill();
+
+        // lines
+        ctx.strokeStyle = 'rgba(0, 200, 0, 0.95)';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        // points
+        for (let i = 0; i < 4; i++) {
+          ctx.beginPath();
+          ctx.arc(sp[i].x, sp[i].y, 10, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(220, 0, 0, 0.95)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+
+      canvas.addEventListener('pointerdown', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        dragIdx = nearestPointIdx(sx, sy);
+        if (dragIdx >= 0) {
+          canvas.setPointerCapture(e.pointerId);
+        }
+      });
+
+      canvas.addEventListener('pointermove', (e) => {
+        if (dragIdx < 0) return;
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        pts[dragIdx] = fromScreen(sx, sy);
+        draw();
+      });
+
+      canvas.addEventListener('pointerup', () => { dragIdx = -1; });
+      canvas.addEventListener('pointercancel', () => { dragIdx = -1; });
+
+      btnSend.addEventListener('click', () => {
+        const payload = {
+          type: 'manual_crop',
+          pageId,
+          points: pts.map(p => ({ x: Math.round(p.x), y: Math.round(p.y) })),
+        };
+        const s = JSON.stringify(payload);
+
+        if (tg?.sendData) {
+          tg.sendData(s);
+          try { tg.close(); } catch {}
+          return;
+        }
+
+        // fallback for debugging in browser
+        alert(s);
+      });
+
+      img.addEventListener('load', () => {
+        naturalW = img.naturalWidth;
+        naturalH = img.naturalHeight;
+
+        const parsed = encodedPts ? parsePts(encodedPts) : null;
+        if (parsed) {
+          pts = parsed.map(p => ({
+            x: clamp(p.x, 0, naturalW),
+            y: clamp(p.y, 0, naturalH),
+          }));
+        } else {
+          const mx = naturalW * 0.08;
+          const my = naturalH * 0.08;
+          pts = [
+            { x: mx, y: my },
+            { x: naturalW - mx, y: my },
+            { x: naturalW - mx, y: naturalH - my },
+            { x: mx, y: naturalH - my },
+          ];
+        }
+
+        layout();
+      });
+
+      window.addEventListener('resize', () => layout());
+    </script>
+  </body>
+</html>
